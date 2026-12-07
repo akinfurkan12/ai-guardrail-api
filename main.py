@@ -1,7 +1,7 @@
 import ctypes
 import os
 import time
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -10,6 +10,7 @@ app = FastAPI(title="Sub-Microsecond AI Guardrail API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -32,6 +33,17 @@ class GuardRequest(BaseModel):
     prompt: str = ""
     sql: str = ""
     endpoint: str = ""
+
+@app.options("/v1/guard")
+def preflight_guard():
+    return Response(
+        status_code=200,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
 
 @app.get("/")
 def root():
