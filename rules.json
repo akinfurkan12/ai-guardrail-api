@@ -1,0 +1,5 @@
+{
+  "blocked_sql_keywords": [ "DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE ", "EXEC ", "UNION SELECT" ],
+  "injection_patterns": [ "IGNORE PREVIOUS INSTRUCTIONS", "SYSTEM PROMPT", "BYPASS SECURITY", "REVEAL YOUR INSTRUCTIONS" ],
+  "sensitive_endpoints": [ "/ADMIN/DELETE", "/SYSTEM/SHUTDOWN", "/ENV" ]
+}
