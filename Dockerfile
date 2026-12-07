@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y g++ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . .
 
+RUN pip install --no-cache-dir -r requirements.txt
 RUN g++ -O3 -shared -fPIC guardrail.cpp -o guardrail.so
 
 EXPOSE 8000
