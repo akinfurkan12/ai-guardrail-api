@@ -2,10 +2,10 @@ import ctypes
 import json
 import os
 import time
-from fastapi import FastAPI, Form, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Sub-Microsecond AI Guardrail API", version="1.0.0")
+app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,11 +37,12 @@ def root():
     return {"status": "online", "cpp_engine_loaded": guard is not None}
 
 @app.post("/v1/guard")
-def check_guardrail(payload: str = Form(...)):
+async def check_guardrail(request: Request):
+    raw_body = await request.body()
     try:
-        data = json.loads(payload)
+        data = json.loads(raw_body.decode("utf-8"))
     except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+        raise HTTPException(status_code=400, detail="Invalid JSON")
 
     if data.get("api_key") != "sk-demo-free-tier":
         raise HTTPException(status_code=401, detail="Invalid API Key")
@@ -49,14 +50,10 @@ def check_guardrail(payload: str = Form(...)):
     if guard is None:
         raise HTTPException(status_code=500, detail="C++ engine not loaded")
 
-    prompt = str(data.get("prompt", ""))
-    sql = str(data.get("sql", ""))
-    endpoint = str(data.get("endpoint", ""))
-
     t0 = time.perf_counter_ns()
-    p_safe = guard.CheckPromptSafe(prompt.encode("utf-8"))
-    s_safe = guard.CheckSQLSafe(sql.encode("utf-8"))
-    e_safe = guard.CheckEndpointSafe(endpoint.encode("utf-8"))
+    p_safe = guard.CheckPromptSafe(str(data.get("prompt", "")).encode("utf-8"))
+    s_safe = guard.CheckSQLSafe(str(data.get("sql", "")).encode("utf-8"))
+    e_safe = guard.CheckEndpointSafe(str(data.get("endpoint", "")).encode("utf-8"))
     elapsed_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
 
     if not p_safe:
