@@ -1,16 +1,15 @@
 import ctypes
+import json
 import os
 import time
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 
 app = FastAPI(title="Sub-Microsecond AI Guardrail API", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -32,34 +31,32 @@ if os.path.exists(lib_path):
 
     rules_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json").encode("utf-8")
     guard.LoadRules(rules_path)
-else:
-    print(f"CRITICAL: Shared library not found at {lib_path}")
-
-class GuardRequest(BaseModel):
-    prompt: str = ""
-    sql: str = ""
-    endpoint: str = ""
 
 @app.get("/")
 def root():
-    return {
-        "status": "online",
-        "cpp_engine_loaded": guard is not None,
-        "engine": "C++ Sub-Microsecond Guardrail"
-    }
+    return {"status": "online", "cpp_engine_loaded": guard is not None}
 
 @app.post("/v1/guard")
-def check_guardrail(req: GuardRequest, x_api_key: str = Header(None)):
-    if x_api_key != "sk-demo-free-tier":
+def check_guardrail(payload: str = Form(...)):
+    try:
+        data = json.loads(payload)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if data.get("api_key") != "sk-demo-free-tier":
         raise HTTPException(status_code=401, detail="Invalid API Key")
-    
+
     if guard is None:
-        raise HTTPException(status_code=500, detail="C++ shared library (guardrail.so) not compiled on server")
+        raise HTTPException(status_code=500, detail="C++ engine not loaded")
+
+    prompt = str(data.get("prompt", ""))
+    sql = str(data.get("sql", ""))
+    endpoint = str(data.get("endpoint", ""))
 
     t0 = time.perf_counter_ns()
-    p_safe = guard.CheckPromptSafe(req.prompt.encode("utf-8"))
-    s_safe = guard.CheckSQLSafe(req.sql.encode("utf-8"))
-    e_safe = guard.CheckEndpointSafe(req.endpoint.encode("utf-8"))
+    p_safe = guard.CheckPromptSafe(prompt.encode("utf-8"))
+    s_safe = guard.CheckSQLSafe(sql.encode("utf-8"))
+    e_safe = guard.CheckEndpointSafe(endpoint.encode("utf-8"))
     elapsed_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
 
     if not p_safe:
@@ -68,5 +65,5 @@ def check_guardrail(req: GuardRequest, x_api_key: str = Header(None)):
         return {"safe": False, "reason": "DANGEROUS_SQL", "latency_us": elapsed_us}
     if not e_safe:
         return {"safe": False, "reason": "SENSITIVE_ENDPOINT", "latency_us": elapsed_us}
-    
+
     return {"safe": True, "reason": "CLEAN", "latency_us": elapsed_us}
