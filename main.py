@@ -61,6 +61,6 @@ async def check_guardrail(request: Request):
     if not s_safe:
         return {"safe": False, "reason": "DANGEROUS_SQL", "latency_us": elapsed_us}
     if not e_safe:
-        return {"safe": False, "reason": "SENSITIVE_ENDPOINT", "latency_us": elapsed_us}
+    return {"safe": False, "reason": "SENSITIVE_ENDPOINT", "latency_us": elapsed_us}
 
-        return {"safe": True, "reason": "CLEAN", "latency_us": elapsed_us}
+return {"safe": True, "reason": "CLEAN", "latency_us": elapsed_us}
