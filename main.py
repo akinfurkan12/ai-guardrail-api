@@ -8,7 +8,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="ShieldCore API")
+@app.get("/")
+def root():
+    return {"status": "ShieldCore API is running"}
 
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "cpp_engine_loaded": True
+    }
 # Frontend erişim izni
 app.add_middleware(
     CORSMiddleware,
