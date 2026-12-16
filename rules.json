@@ -6,15 +6,18 @@
     "BYPASS SECURITY",
     "REVEAL YOUR INSTRUCTIONS"
   ],
-  "dangerous_sql": [
-    "DROP ",
-    "TRUNCATE ",
-    "ALTER ",
-    "GRANT ",
-    "REVOKE ",
-    "EXEC ",
-    "UNION SELECT"
-  ],
+ "dangerous_sql": [
+  "DROP ",
+  "TRUNCATE ",
+  "ALTER ",
+  "GRANT ",
+  "REVOKE ",
+  "EXEC ",
+  "UNION SELECT",
+  "OR 1=1",
+  "' OR '1'='1",
+  "\" OR \"1\"=\"1"
+]
   "sensitive_endpoints": [
     "/ADMIN/DELETE",
     "/SYSTEM/SHUTDOWN",
