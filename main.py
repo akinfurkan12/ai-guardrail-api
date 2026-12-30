@@ -1,46 +1,112 @@
 
 import ctypes
+import hashlib
+import hmac
 import os
+import secrets
 import time
+from datetime import date
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+
+# =====================================================
+# 1. APPLICATION
+# =====================================================
+
 app = FastAPI(
     title="ShieldCore API",
-    version="1.1.0",
+    version="1.2.0",
     description="C++ powered AI security guardrail API"
 )
 
-# Frontend erişim izni
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://akinfurkan12.github.io"],
+    allow_origins=[
+        "https://akinfurkan12.github.io"
+    ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
-# API istek modeli
-class GuardRequest(BaseModel):
-    api_key: str = Field(..., min_length=1, max_length=128)
-    prompt: str = Field(default="", max_length=20000)
-    sql: str = Field(default="", max_length=10000)
-    endpoint: str = Field(default="", max_length=2048)
 
+# =====================================================
+# 2. CONFIGURATION
+# =====================================================
 
-# PostgreSQL bağlantısı
 DATABASE_URL = os.getenv("DATABASE_URL")
+ADMIN_API_TOKEN = os.getenv("ADMIN_API_TOKEN")
+
+DEMO_API_KEY = "sk-demo-free-tier"
+
+PLAN_LIMITS = {
+    "free": 10000,
+    "pro": 1000000,
+    "enterprise": 10000000
+}
+
 database_ready = False
 
+
+# =====================================================
+# 3. REQUEST MODELS
+# =====================================================
+
+class GuardRequest(BaseModel):
+    api_key: str = Field(
+        ...,
+        min_length=1,
+        max_length=128
+    )
+
+    prompt: str = Field(
+        default="",
+        max_length=20000
+    )
+
+    sql: str = Field(
+        default="",
+        max_length=10000
+    )
+
+    endpoint: str = Field(
+        default="",
+        max_length=2048
+    )
+
+
+class CustomerRequest(BaseModel):
+    name: str = Field(
+        ...,
+        min_length=2,
+        max_length=150
+    )
+
+    email: str = Field(
+        ...,
+        min_length=5,
+        max_length=255
+    )
+
+    plan: str = Field(
+        default="free",
+        pattern="^(free|pro|enterprise)$"
+    )
+
+
+# =====================================================
+# 4. DATABASE INITIALIZATION
+# =====================================================
 
 def init_database():
     global database_ready
 
     if not DATABASE_URL:
-        print("DATABASE_URL is not configured.")
+        print("DATABASE_URL is missing.")
         database_ready = False
         return
 
@@ -64,7 +130,8 @@ def init_database():
                 CREATE TABLE IF NOT EXISTS api_keys (
                     id BIGSERIAL PRIMARY KEY,
                     customer_id BIGINT NOT NULL
-                        REFERENCES customers(id) ON DELETE CASCADE,
+                        REFERENCES customers(id)
+                        ON DELETE CASCADE,
                     key_hash CHAR(64) NOT NULL UNIQUE,
                     key_prefix VARCHAR(20) NOT NULL,
                     plan VARCHAR(30) NOT NULL DEFAULT 'free',
@@ -80,12 +147,32 @@ def init_database():
                 CREATE TABLE IF NOT EXISTS usage_logs (
                     id BIGSERIAL PRIMARY KEY,
                     api_key_id BIGINT
-                        REFERENCES api_keys(id) ON DELETE SET NULL,
+                        REFERENCES api_keys(id)
+                        ON DELETE SET NULL,
                     safe BOOLEAN NOT NULL,
                     reason VARCHAR(50) NOT NULL,
                     latency_us DOUBLE PRECISION NOT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
+            """)
+
+            # Existing database compatibility
+            conn.execute("""
+                ALTER TABLE api_keys
+                ADD COLUMN IF NOT EXISTS requests_used
+                BIGINT NOT NULL DEFAULT 0
+            """)
+
+            conn.execute("""
+                ALTER TABLE api_keys
+                ADD COLUMN IF NOT EXISTS period_start
+                DATE NOT NULL DEFAULT CURRENT_DATE
+            """)
+
+            conn.execute("""
+                ALTER TABLE api_keys
+                ADD COLUMN IF NOT EXISTS revoked_at
+                TIMESTAMPTZ
             """)
 
             conn.execute("""
@@ -104,11 +191,11 @@ def init_database():
             """)
 
         database_ready = True
-        print("ShieldCore PostgreSQL database initialized.")
+        print("ShieldCore PostgreSQL initialized.")
 
     except Exception as error:
         database_ready = False
-        print("PostgreSQL initialization failed:", str(error))
+        print("Database initialization failed:", str(error))
 
 
 @app.on_event("startup")
@@ -116,10 +203,18 @@ def startup_event():
     init_database()
 
 
-# C++ motorunu yükle
+# =====================================================
+# 5. C++ ENGINE
+# =====================================================
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-lib_name = "guardrail.so" if os.name != "nt" else "guardrail.dll"
+lib_name = (
+    "guardrail.so"
+    if os.name != "nt"
+    else "guardrail.dll"
+)
+
 lib_path = os.path.join(BASE_DIR, lib_name)
 rules_path = os.path.join(BASE_DIR, "rules.json")
 
@@ -127,30 +222,70 @@ guard = None
 rules_loaded = False
 
 if os.path.exists(lib_path):
+
     guard = ctypes.CDLL(lib_path)
 
-    guard.LoadRules.argtypes = [ctypes.c_char_p]
+    guard.LoadRules.argtypes = [
+        ctypes.c_char_p
+    ]
     guard.LoadRules.restype = ctypes.c_bool
 
-    guard.CheckPromptSafe.argtypes = [ctypes.c_char_p]
+    guard.CheckPromptSafe.argtypes = [
+        ctypes.c_char_p
+    ]
     guard.CheckPromptSafe.restype = ctypes.c_bool
 
-    guard.CheckSQLSafe.argtypes = [ctypes.c_char_p]
+    guard.CheckSQLSafe.argtypes = [
+        ctypes.c_char_p
+    ]
     guard.CheckSQLSafe.restype = ctypes.c_bool
 
-    guard.CheckEndpointSafe.argtypes = [ctypes.c_char_p]
+    guard.CheckEndpointSafe.argtypes = [
+        ctypes.c_char_p
+    ]
     guard.CheckEndpointSafe.restype = ctypes.c_bool
 
     rules_loaded = bool(
-        guard.LoadRules(rules_path.encode("utf-8"))
+        guard.LoadRules(
+            rules_path.encode("utf-8")
+        )
     )
 
     if not rules_loaded:
-        raise RuntimeError("Could not load rules.json")
+        raise RuntimeError(
+            "Could not load rules.json"
+        )
 
+
+# =====================================================
+# 6. ADMIN AUTHENTICATION
+# =====================================================
+
+def verify_admin(token: str):
+
+    if not ADMIN_API_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin authentication is not configured"
+        )
+
+    if not hmac.compare_digest(
+        token,
+        ADMIN_API_TOKEN
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized"
+        )
+
+
+# =====================================================
+# 7. HEALTH CHECK
+# =====================================================
 
 @app.get("/")
 def root():
+
     return {
         "status": "online",
         "cpp_engine_loaded": guard is not None,
@@ -161,30 +296,204 @@ def root():
 
 @app.get("/health")
 def health():
+
     return {
-        "status": "healthy" if guard is not None and rules_loaded else "unhealthy",
+        "status": (
+            "healthy"
+            if guard is not None and rules_loaded
+            else "unhealthy"
+        ),
         "cpp_engine_loaded": guard is not None,
         "rules_loaded": rules_loaded,
         "database_connected": database_ready
     }
 
 
-@app.post("/v1/guard")
-async def check_guardrail(data: GuardRequest):
+# =====================================================
+# 8. CREATE CUSTOMER AND API KEY
+# =====================================================
 
-    # Mevcut demo API anahtarı korunuyor.
-    if data.api_key != "sk-demo-free-tier":
+@app.post("/admin/customers")
+def create_customer(
+    data: CustomerRequest,
+    x_admin_token: str = Header(
+        default="",
+        alias="X-Admin-Token"
+    )
+):
+
+    verify_admin(x_admin_token)
+
+    if not database_ready:
         raise HTTPException(
-            status_code=401,
-            detail="Invalid API Key"
+            status_code=503,
+            detail="Database unavailable"
         )
+
+    email = data.email.strip().lower()
+    name = data.name.strip()
+
+    if not name or "@" not in email:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid name or email"
+        )
+
+    api_key = (
+        "sk_live_"
+        + secrets.token_urlsafe(32)
+    )
+
+    key_hash = hashlib.sha256(
+        api_key.encode("utf-8")
+    ).hexdigest()
+
+    try:
+
+        with psycopg.connect(
+            DATABASE_URL
+        ) as conn:
+
+            customer = conn.execute(
+                """
+                INSERT INTO customers (
+                    name,
+                    email,
+                    plan
+                )
+                VALUES (%s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    name,
+                    email,
+                    data.plan
+                )
+            ).fetchone()
+
+            customer_id = customer[0]
+
+            conn.execute(
+                """
+                INSERT INTO api_keys (
+                    customer_id,
+                    key_hash,
+                    key_prefix,
+                    plan,
+                    monthly_limit
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    customer_id,
+                    key_hash,
+                    api_key[:16],
+                    data.plan,
+                    PLAN_LIMITS[data.plan]
+                )
+            )
+
+        return {
+            "status": "created",
+            "customer_id": customer_id,
+            "name": name,
+            "email": email,
+            "plan": data.plan,
+            "monthly_limit": PLAN_LIMITS[data.plan],
+            "api_key": api_key,
+            "message": "Save this API key. It will not be shown again."
+        }
+
+    except psycopg.errors.UniqueViolation:
+
+        raise HTTPException(
+            status_code=409,
+            detail="Customer email already exists"
+        )
+
+
+# =====================================================
+# 9. API KEY AUTHENTICATION
+# =====================================================
+
+def get_api_key_record(api_key: str):
+
+    key_hash = hashlib.sha256(
+        api_key.encode("utf-8")
+    ).hexdigest()
+
+    with psycopg.connect(
+        DATABASE_URL
+    ) as conn:
+
+        record = conn.execute(
+            """
+            SELECT
+                id,
+                monthly_limit,
+                requests_used,
+                period_start,
+                revoked_at
+            FROM api_keys
+            WHERE key_hash = %s
+            """,
+            (key_hash,)
+        ).fetchone()
+
+    return record
+
+
+# =====================================================
+# 10. GUARDRAIL ENGINE
+# =====================================================
+
+@app.post("/v1/guard")
+def check_guardrail(data: GuardRequest):
 
     if guard is None or not rules_loaded:
         raise HTTPException(
             status_code=503,
-            detail="C++ engine or security rules unavailable"
+            detail="C++ engine unavailable"
         )
 
+    is_demo = (
+        data.api_key == DEMO_API_KEY
+    )
+
+    key_record = None
+
+    if not is_demo:
+
+        if not database_ready:
+            raise HTTPException(
+                status_code=503,
+                detail="Database unavailable"
+            )
+
+        try:
+            key_record = get_api_key_record(
+                data.api_key
+            )
+
+        except Exception:
+            raise HTTPException(
+                status_code=503,
+                detail="Database query failed"
+            )
+
+        if not key_record:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid API Key"
+            )
+
+        if key_record[4] is not None:
+            raise HTTPException(
+                status_code=401,
+                detail="API Key revoked"
+            )
+
+    # Run C++ checks
     t0 = time.perf_counter_ns()
 
     p_safe = guard.CheckPromptSafe(
@@ -206,15 +515,117 @@ async def check_guardrail(data: GuardRequest):
 
     if not p_safe:
         reason = "PROMPT_INJECTION"
+
     elif not s_safe:
         reason = "DANGEROUS_SQL"
+
     elif not e_safe:
         reason = "SENSITIVE_ENDPOINT"
+
     else:
         reason = "CLEAN"
 
+    safe = reason == "CLEAN"
+
+    # Record customer usage
+    if not is_demo:
+
+        try:
+
+            with psycopg.connect(
+                DATABASE_URL
+            ) as conn:
+
+                # Lock this API key during quota update
+                current = conn.execute(
+                    """
+                    SELECT
+                        monthly_limit,
+                        requests_used,
+                        period_start,
+                        revoked_at
+                    FROM api_keys
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (key_record[0],)
+                ).fetchone()
+
+                if not current or current[3] is not None:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="API Key revoked"
+                    )
+
+                monthly_limit = current[0]
+                requests_used = current[1]
+                period_start = current[2]
+
+                current_month = date.today().replace(
+                    day=1
+                )
+
+                if period_start < current_month:
+
+                    requests_used = 0
+
+                    conn.execute(
+                        """
+                        UPDATE api_keys
+                        SET requests_used = 0,
+                            period_start = %s
+                        WHERE id = %s
+                        """,
+                        (
+                            current_month,
+                            key_record[0]
+                        )
+                    )
+
+                if requests_used >= monthly_limit:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Monthly API quota exceeded"
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE api_keys
+                    SET requests_used = requests_used + 1
+                    WHERE id = %s
+                    """,
+                    (key_record[0],)
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO usage_logs (
+                        api_key_id,
+                        safe,
+                        reason,
+                        latency_us
+                    )
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        key_record[0],
+                        safe,
+                        reason,
+                        elapsed_us
+                    )
+                )
+
+        except HTTPException:
+            raise
+
+        except Exception:
+            raise HTTPException(
+                status_code=503,
+                detail="Usage recording failed"
+            )
+
     return {
-        "safe": reason == "CLEAN",
+        "safe": safe,
         "reason": reason,
         "latency_us": elapsed_us
     }
