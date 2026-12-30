@@ -3,13 +3,14 @@ import ctypes
 import os
 import time
 
+import psycopg
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 app = FastAPI(
     title="ShieldCore API",
-    version="1.0.0",
+    version="1.1.0",
     description="C++ powered AI security guardrail API"
 )
 
@@ -28,6 +29,91 @@ class GuardRequest(BaseModel):
     prompt: str = Field(default="", max_length=20000)
     sql: str = Field(default="", max_length=10000)
     endpoint: str = Field(default="", max_length=2048)
+
+
+# PostgreSQL bağlantısı
+DATABASE_URL = os.getenv("DATABASE_URL")
+database_ready = False
+
+
+def init_database():
+    global database_ready
+
+    if not DATABASE_URL:
+        print("DATABASE_URL is not configured.")
+        database_ready = False
+        return
+
+    try:
+        with psycopg.connect(
+            DATABASE_URL,
+            connect_timeout=10
+        ) as conn:
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS customers (
+                    id BIGSERIAL PRIMARY KEY,
+                    name VARCHAR(150),
+                    email VARCHAR(255) UNIQUE,
+                    plan VARCHAR(30) NOT NULL DEFAULT 'free',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    id BIGSERIAL PRIMARY KEY,
+                    customer_id BIGINT NOT NULL
+                        REFERENCES customers(id) ON DELETE CASCADE,
+                    key_hash CHAR(64) NOT NULL UNIQUE,
+                    key_prefix VARCHAR(20) NOT NULL,
+                    plan VARCHAR(30) NOT NULL DEFAULT 'free',
+                    monthly_limit BIGINT NOT NULL DEFAULT 10000,
+                    requests_used BIGINT NOT NULL DEFAULT 0,
+                    period_start DATE NOT NULL DEFAULT CURRENT_DATE,
+                    revoked_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS usage_logs (
+                    id BIGSERIAL PRIMARY KEY,
+                    api_key_id BIGINT
+                        REFERENCES api_keys(id) ON DELETE SET NULL,
+                    safe BOOLEAN NOT NULL,
+                    reason VARCHAR(50) NOT NULL,
+                    latency_us DOUBLE PRECISION NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_api_keys_customer
+                ON api_keys(customer_id)
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_usage_logs_api_key
+                ON usage_logs(api_key_id)
+            """)
+
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_usage_logs_created
+                ON usage_logs(created_at)
+            """)
+
+        database_ready = True
+        print("ShieldCore PostgreSQL database initialized.")
+
+    except Exception as error:
+        database_ready = False
+        print("PostgreSQL initialization failed:", str(error))
+
+
+@app.on_event("startup")
+def startup_event():
+    init_database()
 
 
 # C++ motorunu yükle
@@ -68,25 +154,25 @@ def root():
     return {
         "status": "online",
         "cpp_engine_loaded": guard is not None,
-        "rules_loaded": rules_loaded
+        "rules_loaded": rules_loaded,
+        "database_connected": database_ready
     }
 
 
 @app.get("/health")
 def health():
-    healthy = guard is not None and rules_loaded
-
     return {
-        "status": "healthy" if healthy else "unhealthy",
+        "status": "healthy" if guard is not None and rules_loaded else "unhealthy",
         "cpp_engine_loaded": guard is not None,
-        "rules_loaded": rules_loaded
+        "rules_loaded": rules_loaded,
+        "database_connected": database_ready
     }
 
 
 @app.post("/v1/guard")
 async def check_guardrail(data: GuardRequest):
 
-    # Demo API anahtarı kontrolü
+    # Mevcut demo API anahtarı korunuyor.
     if data.api_key != "sk-demo-free-tier":
         raise HTTPException(
             status_code=401,
