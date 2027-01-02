@@ -410,7 +410,94 @@ def create_customer(
             status_code=409,
             detail="Customer email already exists"
         )
+@app.post("/admin/customers/{customer_id}/rotate-key")
+def rotate_customer_key(
+    customer_id: int,
+    x_admin_token: str = Header(
+        default="",
+        alias="X-Admin-Token"
+    )
+):
+    verify_admin(x_admin_token)
 
+    if not database_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable"
+        )
+
+    new_api_key = (
+        "sk_live_" + secrets.token_urlsafe(32)
+    )
+
+    key_hash = hashlib.sha256(
+        new_api_key.encode("utf-8")
+    ).hexdigest()
+
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+
+            customer = conn.execute(
+                """
+                SELECT plan FROM customers
+                WHERE id = %s
+                """,
+                (customer_id,)
+            ).fetchone()
+
+            if not customer:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Customer not found"
+                )
+
+            plan = customer[0]
+
+            conn.execute(
+                """
+                UPDATE api_keys
+                SET revoked_at = NOW()
+                WHERE customer_id = %s
+                  AND revoked_at IS NULL
+                """,
+                (customer_id,)
+            )
+
+            conn.execute(
+                """
+                INSERT INTO api_keys (
+                    customer_id,
+                    key_hash,
+                    key_prefix,
+                    plan,
+                    monthly_limit
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    customer_id,
+                    key_hash,
+                    new_api_key[:16],
+                    plan,
+                    PLAN_LIMITS[plan]
+                )
+            )
+
+        return {
+            "status": "rotated",
+            "customer_id": customer_id,
+            "api_key": new_api_key,
+            "message": "Save this API key. It will not be shown again."
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="API key rotation failed"
+        )
 
 # =====================================================
 # 9. API KEY AUTHENTICATION
